@@ -1,150 +1,201 @@
 import copy
 import random
-from collections import deque
+from collections import Counter, defaultdict, deque
+from itertools import product
+
+
+GRADES = ('6th', '7th', '8th')
+SUBJECT_UNITS = {
+    'Math': 4, 'Literature': 4, 'Counseling': 1, 'Sciences': 3,
+    'Arabic': 2, 'Religious': 1, 'English': 2, 'Social-studies': 2,
+    'Business&Technology': 1,
+}
+
 
 class Timetable:
     def __init__(self, schedule, time_slots, days):
         self.schedule = schedule
         self.time_slots = time_slots
         self.days = days
-        self.assignment = {'6th': [], '7th': [], '8th': []}
-        self.available_slots = {'6th': [(day, time_slot) for day in days for time_slot in time_slots],
-                                '7th': [(day, time_slot) for day in days for time_slot in time_slots],
-                                '8th': [(day, time_slot) for day in days for time_slot in time_slots]}
-        
+        self.assignment = {grade: [] for grade in GRADES}
+        self.available_slots = {grade: list(product(days, time_slots)) for grade in GRADES}
 
     def assign_timeslot(self, teacher_info, grade):
-        # Check if there are available slots
-        if not self.available_slots[grade]:
-            print("No available slots.")
-            inp = input()
-            #return False
-
-        # Randomly choose from available slots
-        day, time_slot = random.choice(self.available_slots[grade])
-
-        # Check if the assignment violates any constraints
-        if not self.is_valid_assignment(teacher_info, day, time_slot, grade)[0]:
-            print("\n-------------------------------------------------------------------------------")
-            print(f"Violation: {teacher_info['teacher']} cannot be assigned to {day} - {time_slot}")
-            print(f"Reason: {self.is_valid_assignment(teacher_info, day, time_slot, grade)[1]}")
-            print("-------------------------------------------------------------------------------\n")
-            return False
-
-        # Assign the timeslot
-        assignment_entry = {'teacher': teacher_info['teacher'], 'subject': teacher_info['subject'], 'day': day,
-                            'time_slot': time_slot}
-        self.assignment[grade].append(assignment_entry)
-        print(f"\nAssigned {teacher_info['teacher']} to {day} - {time_slot}\n")
-
-        # Remove the assigned slot from available slots
-        self.available_slots[grade].remove((day, time_slot))
-        return True
+        for day, time_slot in self.available_slots[grade]:
+            valid, _ = self.is_valid_assignment(teacher_info, day, time_slot, grade)
+            if valid:
+                self.assignment[grade].append({
+                    'teacher': teacher_info['teacher'],
+                    'subject': teacher_info['subject'],
+                    'day': day,
+                    'time_slot': time_slot,
+                })
+                self.available_slots[grade].remove((day, time_slot))
+                return True
+        return False
 
     def is_valid_assignment(self, teacher_info, day, time_slot, grade):
-        # Constraint 1: two teacher not to be in same class at the same time
-        if self.assignment[grade]:
-            for class_info in self.assignment[grade]:
-                if class_info['day'] == day and class_info['time_slot'] == time_slot:
-                    return False, f"{day} - {time_slot} has been assigned to {class_info['teacher']} before."
-        
-        # Constraint 2: A theacher not to be in different classes at the same time
-        if grade == '7th':
-            for class_info in self.assignment['6th']:
-                if class_info['teacher'] == teacher_info['teacher'] and class_info['day'] == day and class_info['time_slot'] == time_slot:
-                    return False, f"{teacher_info['teacher']} Has class in grade 6th at {day} - {time_slot} ."
-        
-        if grade == '8th':
-            for class_info in self.assignment['6th']:
-                if class_info['teacher'] == teacher_info['teacher'] and class_info['day'] == day and class_info['time_slot'] == time_slot:
-                    return False, f"{teacher_info['teacher']} Has class in grade 6th at {day} - {time_slot} ."
-            
-            for class_info in self.assignment['7th']:
-                if class_info['teacher'] == teacher_info['teacher'] and class_info['day'] == day and class_info['time_slot'] == time_slot:
-                    return False, f"{teacher_info['teacher']} Has class in grade 7th at {day} - {time_slot} ."
-        
-
+        if day not in self.days or time_slot not in self.time_slots:
+            return False, "Unknown day or time slot."
+        for other_grade, assignments in self.assignment.items():
+            for lesson in assignments:
+                if (lesson['day'], lesson['time_slot']) != (day, time_slot):
+                    continue
+                if other_grade == grade:
+                    return False, f"{grade} already has a class at {day} - {time_slot}."
+                if lesson['teacher'] == teacher_info['teacher']:
+                    return False, f"{lesson['teacher']} already teaches {other_grade} then."
         return True, None
+
+
+def allocate_teachers(schedule, slot_count):
+    """Allocate weekly lessons using an integral flow from subjects to teachers."""
+    capacities = Counter()
+    for entry in schedule:
+        units = entry['work_load']
+        if not isinstance(units, int) or units < 0:
+            raise ValueError("Teacher workloads must be nonnegative integers.")
+        if entry['subject'] in SUBJECT_UNITS:
+            capacities[entry['subject'], entry['teacher']] += units
+
+    source, sink = object(), object()
+    residual = defaultdict(dict)
+
+    def edge(start, end, capacity):
+        residual[start][end] = capacity
+        residual[end][start] = 0
+
+    for subject, units in SUBJECT_UNITS.items():
+        edge(source, ('subject', subject), units * len(GRADES))
+
+    teacher_capacity = Counter()
+    for (subject, teacher), capacity in capacities.items():
+        edge(('subject', subject), ('teacher', teacher), capacity)
+        teacher_capacity[teacher] += capacity
+    for teacher, capacity in teacher_capacity.items():
+        edge(('teacher', teacher), sink, min(capacity, slot_count))
+
+    while True:
+        parent = {source: None}
+        queue = deque([source])
+        while queue and sink not in parent:
+            start = queue.popleft()
+            for end, capacity in residual[start].items():
+                if capacity > 0 and end not in parent:
+                    parent[end] = start
+                    queue.append(end)
+        if sink not in parent:
+            break
+
+        end = sink
+        while end != source:
+            start = parent[end]
+            residual[start][end] -= 1
+            residual[end][start] += 1
+            end = start
+
+    shortages = {
+        node[1]: remaining for node, remaining in residual[source].items() if remaining
+    }
+    if shortages:
+        details = ', '.join(f"{subject}: {units}" for subject, units in shortages.items())
+        raise ValueError(f"Insufficient teacher capacity for weekly lessons ({details}).")
+
+    teachers_by_subject = defaultdict(list)
+    for subject, teacher in capacities:
+        assigned = residual['teacher', teacher]['subject', subject]
+        teachers_by_subject[subject].extend([teacher] * assigned)
+    return teachers_by_subject
 
 
 def generate_timetable(schedule, time_slots, days):
     timetable = Timetable(schedule, time_slots, days)
-    print(f"********** Start Generating Primary Timetable **********\n\n")
+    slots = list(product(days, time_slots))
+    if len(set(slots)) != len(slots):
+        raise ValueError("Days and time slots must be unique.")
+    if len(slots) < sum(SUBJECT_UNITS.values()):
+        raise ValueError("There are too few time slots for the required lessons per grade.")
 
-    
+    teachers_by_subject = allocate_teachers(schedule, len(slots))
+    lessons = defaultdict(list)
+    teacher_index = {}
+    for subject, units in SUBJECT_UNITS.items():
+        teachers = teachers_by_subject[subject]
+        for grade_index in range(len(GRADES)):
+            for teacher in teachers[grade_index * units:(grade_index + 1) * units]:
+                index = teacher_index.setdefault(teacher, len(teacher_index))
+                lessons[grade_index, index].append((teacher, subject))
 
-    # Define the required number of times each subject should be taught for each grade
-    subject_requirements = {
-        '6th': {'Math': 4, 'Literature': 4, 'Counseling': 1, 'Sciences': 3, 'Arabic': 2, 'Religious': 1,
-                'English': 2, 'Social-studies': 2, 'Business&Technology': 1},
-        '7th': {'Math': 4, 'Literature': 4, 'Counseling': 1, 'Sciences': 3, 'Arabic': 2, 'Religious': 1,
-                'English': 2, 'Social-studies': 2, 'Business&Technology': 1},
-        '8th': {'Math': 4, 'Literature': 4, 'Counseling': 1, 'Sciences': 3, 'Arabic': 2, 'Religious': 1,
-                'English': 2, 'Social-studies': 2, 'Business&Technology': 1}
-    }
+    # Each edge connects a grade to a teacher. A matching can run in one slot.
+    # Pad the graph to equal degrees so removing a matching leaves another
+    # regular graph, until every real lesson has been scheduled.
+    size = max(len(GRADES), len(teacher_index))
+    edges = [Counter() for _ in range(size)]
+    teacher_degrees = Counter()
+    for (grade, teacher), entries in lessons.items():
+        edges[grade][teacher] = len(entries)
+        teacher_degrees[teacher] += len(entries)
 
-    # Iterate through each grade
-    for grade in subject_requirements.keys():
-        print(f"Generating Timetable for {grade} Class...\n\n")
-        # Sort teachers based on their work load in descending order
-        sorted_teachers = deque(sorted(schedule, key=lambda teacher_info: teacher_info.get('work_load', 0), reverse=True))
-        print(f'\n{sorted_teachers}\n')
-        filled_courses = []
-        teacher_info = {}
-        while len(filled_courses) != 9:
-            print(f"\nfilled courses: {filled_courses}\n")
-            # Update theacher workload
-            if teacher_info:
-                for teacher in sorted_teachers:
-                    if teacher_info['teacher'] == teacher['teacher']:
-                        sorted_teachers.append(teacher_info)
-                        sorted_teachers.remove(teacher)
-                        break
+    grade_gaps = [
+        grade for grade in range(size)
+        for _ in range(len(slots) - sum(edges[grade].values()))
+    ]
+    teacher_gaps = [
+        teacher for teacher in range(size)
+        for _ in range(len(slots) - teacher_degrees[teacher])
+    ]
+    for grade, teacher in zip(grade_gaps, teacher_gaps):
+        edges[grade][teacher] += 1
 
-            while True:
-                # Sort teachers based on their remaining work load for the specific grade
-                #sorted_teachers_grade = deque(sorted(sorted_teachers, key=lambda teacher_info: teacher_info.get('work_load', 0), reverse=True))
+    for day, time_slot in slots:
+        matched = {}
 
-                # Check if the teacher's subject for the current grade is already filled
-                teacher_info = sorted_teachers[0]
-                if teacher_info['subject'] in filled_courses:
-                    sorted_teachers.rotate(-1)
- 
-                else:
-                    break
+        def match(grade, visited):
+            for teacher, count in edges[grade].items():
+                if not count or teacher in visited:
+                    continue
+                visited.add(teacher)
+                if teacher not in matched or match(matched[teacher], visited):
+                    matched[teacher] = grade
+                    return True
+            return False
 
-            # the subject that we are filling for grade
-            subject = teacher_info['subject']
+        for grade in range(size):
+            if not match(grade, set()):
+                raise RuntimeError("Could not match lessons to timetable slots.")
 
-            # count unit
-            units = subject_requirements[grade][subject]
-
-            while units:
-                # Assign the teacher to random timeslots for the current grade
-                if timetable.assign_timeslot(teacher_info, grade):
-                    teacher_info['work_load'] = teacher_info['work_load'] - 1
-                    units -= 1
-            filled_courses.append(subject)
-
+        for teacher, grade in matched.items():
+            edges[grade][teacher] -= 1
+            pending = lessons.get((grade, teacher))
+            if pending:
+                name, subject = pending.pop()
+                timetable.assignment[GRADES[grade]].append({
+                    'teacher': name, 'subject': subject, 'day': day, 'time_slot': time_slot,
+                })
     return timetable.assignment
 
-def print_timetable(timetable):
-    for grade, assignments in timetable.items():
-        print(f"\n{72*'*'} Timetable for {grade} Grade {72*'*'}\n")
-        print("{:<20}".format("Time Slots"), end="")
-        for day in days:
-            print("{:<30}".format(day), end="")
-        print("\n" + "=" * (20 + 30 * len(days)))
 
+def print_timetable(timetable, days=None, time_slots=None):
+    entries = [lesson for assignments in timetable.values() for lesson in assignments]
+    if days is None:
+        days = list(dict.fromkeys(lesson['day'] for lesson in entries))
+    if time_slots is None:
+        time_slots = list(dict.fromkeys(lesson['time_slot'] for lesson in entries))
+
+    for grade, assignments in timetable.items():
+        by_slot = {(lesson['day'], lesson['time_slot']): lesson for lesson in assignments}
+        width = 20 + 30 * len(days)
+        print(f"\nTimetable for {grade} Grade")
+        print(f"{'Time Slots':<20}" + ''.join(f"{day:<30}" for day in days))
+        print("=" * width)
         for time_slot in time_slots:
-            print("{:<20}".format(time_slot), end="")
+            cells = []
             for day in days:
-                assignment = next((assign for assign in assignments if assign['day'] == day and assign['time_slot'] == time_slot), None)
-                if assignment:
-                    print("{:<30}".format(f"{assignment['teacher']} - {assignment['subject']}"), end="")
-                else:
-                    print("{:<30}".format("Available"), end="")
-            print("\n" + "-" * (20 + 30 * len(days)))
+                lesson = by_slot.get((day, time_slot))
+                cells.append(f"{lesson['teacher']} - {lesson['subject']}" if lesson else "Available")
+            print(f"{time_slot:<20}" + ''.join(f"{cell:<30}" for cell in cells))
+            print("-" * width)
+
 
 class TimetableOptimization:
     def __init__(self, timetable, days, time_slots):
@@ -153,114 +204,85 @@ class TimetableOptimization:
         self.time_slots = time_slots
 
     def evaluate_timetable(self, timetable):
-        # Initialize scores for each grade
-        scores = {'6th': 0, '7th': 0, '8th': 0}
-
-        for grade, assignments in timetable.items():
-            teacher_days = {}
-
-            # Count the number of unique days each teacher has classes
-            for assignment in assignments:
-                teacher = assignment['teacher']
-                day = assignment['day']
-
-                if teacher not in teacher_days:
-                    teacher_days[teacher] = set()
-
-                teacher_days[teacher].add(day)
-
-            # Calculate the score for each teacher based on the preference
-            for teacher, days in teacher_days.items():
-                score = len(days)  # The more unique days, the lower the score
-                scores[grade] += score
-
-        # Return the total score for the timetable
-        total_score = sum(scores.values())
-        return total_score
+        """Count teacher-days and free periods between classes. Lower is better."""
+        order = {slot: index for index, slot in enumerate(self.time_slots)}
+        teacher_days = defaultdict(set)
+        for assignments in timetable.values():
+            for lesson in assignments:
+                teacher_days[lesson['teacher'], lesson['day']].add(order[lesson['time_slot']])
+        return sum(max(periods) - min(periods) + 2 - len(periods)
+                   for periods in teacher_days.values())
 
     def apply_move_within_neighborhood(self, timetable):
-        # Implement a move operation within the neighborhood
-        # For simplicity, let's randomly swap classes for a teacher in the same grade
-        modified_timetable = copy.deepcopy(timetable)
-
-        grade = random.choice(list(modified_timetable.keys()))
-        teacher = random.choice(list(set(assignment['teacher'] for assignment in modified_timetable[grade])))
-        
-        # Collect the available slots for the selected teacher in the same grade
-        available_teacher_slots = [(day, time_slot) for day in self.days for time_slot in self.time_slots
-                                   if (day, time_slot) not in [(assignment['day'], assignment['time_slot']) for assignment in modified_timetable[grade] if assignment['teacher'] == teacher]]
-        
-        # Randomly choose two different slots
-        if len(available_teacher_slots) >= 2:
-            slot1, slot2 = random.sample(available_teacher_slots, 2)
-
-            # Swap the classes for the selected teacher
-            for assignment in modified_timetable[grade]:
-                if assignment['teacher'] == teacher and assignment['day'] == slot1[0] and assignment['time_slot'] == slot1[1]:
-                    assignment['day'], assignment['time_slot'] = slot2[0], slot2[1]
-                elif assignment['teacher'] == teacher and assignment['day'] == slot2[0] and assignment['time_slot'] == slot2[1]:
-                    assignment['day'], assignment['time_slot'] = slot1[0], slot1[1]
-
-        return modified_timetable
-    
-
+        """Try moving a lesson to a free slot or swapping two lessons in a grade."""
+        changed = copy.deepcopy(timetable)
+        busy = {(lesson['teacher'], lesson['day'], lesson['time_slot'])
+                for assignments in changed.values() for lesson in assignments}
+        slots = list(product(self.days, self.time_slots))
+        grades = [grade for grade, assignments in changed.items() if assignments]
+        random.shuffle(grades)
+        for grade in grades:
+            assignments = changed[grade]
+            occupied = {(lesson['day'], lesson['time_slot']): lesson for lesson in assignments}
+            candidates = [(start, end) for start in occupied for end in slots if start != end]
+            random.shuffle(candidates)
+            for start, end in candidates:
+                first, second = occupied[start], occupied.get(end)
+                if second and first['teacher'] == second['teacher']:
+                    continue
+                if (first['teacher'], *end) in busy:
+                    continue
+                if second and (second['teacher'], *start) in busy:
+                    continue
+                first['day'], first['time_slot'] = end
+                if second:
+                    second['day'], second['time_slot'] = start
+                return changed
+        return changed
 
     def variable_neighborhood_search(self, max_iterations):
-        best_timetable = copy.deepcopy(self.timetable)
-        best_score = self.evaluate_timetable(best_timetable)
+        best = copy.deepcopy(self.timetable)
+        best_score = self.evaluate_timetable(best)
         print(f"\nScore of Primary Timetable is: {best_score}\n")
+        for _ in range(max_iterations):
+            candidate = self.apply_move_within_neighborhood(best)
+            score = self.evaluate_timetable(candidate)
+            if score < best_score:
+                best, best_score = candidate, score
+                print(f"\nNew Best Score: {best_score}\n")
+        return best
 
-        current_timetable = copy.deepcopy(self.timetable)
-        current_score = best_score
 
-        for iteration in range(max_iterations):
-            new_timetable = self.apply_move_within_neighborhood(current_timetable)
-            new_score = self.evaluate_timetable(new_timetable)
+EXAMPLE_SCHEDULE = [
+    {'teacher': 'Afshari', 'subject': 'Counseling', 'work_load': 3},
+    {'teacher': 'Khoshbakht', 'subject': 'Sciences', 'work_load': 6},
+    {'teacher': 'Tajik', 'subject': 'Literature', 'work_load': 4},
+    {'teacher': 'Naghavi', 'subject': 'Arabic', 'work_load': 6},
+    {'teacher': 'Tavakoli', 'subject': 'Religious', 'work_load': 3},
+    {'teacher': 'Aghavali', 'subject': 'Math', 'work_load': 8},
+    {'teacher': 'Mehrafar', 'subject': 'English', 'work_load': 4},
+    {'teacher': 'Saberi', 'subject': 'Social-studies', 'work_load': 4},
+    {'teacher': 'Asheri', 'subject': 'Business&Technology', 'work_load': 3},
+    {'teacher': 'Elyasi', 'subject': 'Sciences', 'work_load': 3},
+    {'teacher': 'Rad', 'subject': 'Literature', 'work_load': 8},
+    {'teacher': 'Khanmohammadi', 'subject': 'Math', 'work_load': 4},
+    {'teacher': 'Mehrafar', 'subject': 'English', 'work_load': 2},
+    {'teacher': 'Avarand', 'subject': 'Social-studies', 'work_load': 2},
+]
 
-            if new_score > current_score:
-                current_timetable = copy.deepcopy(new_timetable)
-                current_score = new_score
+EXAMPLE_DAYS = ['Saturday', 'Sunday', 'Monday', 'Tuesday', 'Wednesday']
+EXAMPLE_TIME_SLOTS = ['8:00 AM - 8:45 AM', '9:10 AM - 9:50 AM', '10:15 AM - 11:00 AM', '11:20 AM - 12:10 PM']
 
-                if new_score > best_score:
-                    best_timetable = copy.deepcopy(new_timetable)
-                    best_score = new_score
-                    print(f"\nNew Best Score founded: {best_score}\n")
 
-        return best_timetable
 if __name__ == '__main__':
-    schedule = [
-            {'teacher': 'Afshari', 'subject': 'Counseling', 'work_load': 3},
-            {'teacher': 'Khoshbakht', 'subject': 'Sciences', 'work_load': 6},
-            {'teacher': 'Tajik', 'subject': 'Literature', 'work_load': 4},
-            {'teacher': 'Naghavi', 'subject': 'Arabic', 'work_load': 6},
-            {'teacher': 'Tavakoli', 'subject': 'Religious', 'work_load': 3},
-            {'teacher': 'Aghavali', 'subject': 'Math', 'work_load': 8},
-            {'teacher': 'Mehrafar', 'subject': 'English', 'work_load': 4},
-            {'teacher': 'Saberi', 'subject': 'Social-studies', 'work_load': 4},
-            {'teacher': 'Asheri', 'subject': 'Business&Technology', 'work_load': 3},
-            {'teacher': 'Elyasi', 'subject': 'Sciences', 'work_load': 3},
-            {'teacher': 'Rad', 'subject': 'Literature', 'work_load': 8},
-            {'teacher': 'Khanmohammadi', 'subject': 'Math', 'work_load': 4},
-            {'teacher': 'Mehrafar', 'subject': 'English', 'work_load': 2},
-            {'teacher': 'Avarand', 'subject': 'Social-studies', 'work_load': 2},
-    ]
+    from time import perf_counter
 
-    days = ['Saturday', 'Sunday', 'Monday', 'Tuesday', 'Wednesday']
-    time_slots = ['8:00 AM - 8:45 AM', '9:10 AM - 9:50 AM', '10:15 AM - 11:00 AM', '11:20 AM - 12:10 PM']
+    start_time = perf_counter()
+    result_schedule = generate_timetable(EXAMPLE_SCHEDULE, EXAMPLE_TIME_SLOTS, EXAMPLE_DAYS)
+    print(f"Generated timetable in {perf_counter() - start_time:.3f} seconds.")
+    print_timetable(result_schedule, EXAMPLE_DAYS, EXAMPLE_TIME_SLOTS)
 
-    import time
-    start_time = time.time()
-    result_schedule = generate_timetable(schedule, time_slots, days)
-    print("My program took", time.time() - start_time, "to run")
-
-    print_timetable(result_schedule)
-
-
-     # Initialize TimetableOptimization with the initial timetable
-    timetable_optimizer = TimetableOptimization(result_schedule, days, time_slots)
-
-    # Perform Variable Neighborhood Search for optimization
-    optimized_timetable = timetable_optimizer.variable_neighborhood_search(max_iterations=100)
-
-    print("\n********** Optimized Timetable **********\n")
-    print_timetable(optimized_timetable)
+    optimizer = TimetableOptimization(result_schedule, EXAMPLE_DAYS, EXAMPLE_TIME_SLOTS)
+    optimized_timetable = optimizer.variable_neighborhood_search(max_iterations=100)
+    print("\nOptimized timetable")
+    print_timetable(optimized_timetable, EXAMPLE_DAYS, EXAMPLE_TIME_SLOTS)
