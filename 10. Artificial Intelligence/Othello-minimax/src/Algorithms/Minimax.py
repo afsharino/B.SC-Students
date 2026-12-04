@@ -1,32 +1,58 @@
+from math import inf
+from typing import Callable
+
 from Othello import Othello
 
-def minimax_search(state: Othello, depth: int) -> tuple:
-    value, move = max_value(state, depth)
-    return move
-def max_value(state: Othello, depth: int) -> tuple:
-    if state.is_terminal() or depth == 0:
-        return state.utility(), None
-    
-    best_value = -float('inf')
-    best_move = -float('inf')
 
-    for action in state.actions():
-        value, move = min_value(state.successor(action), depth - 1)
-        if value > best_value:
-            best_value = value
-            best_move = action
-    return best_value, best_move
-    
-def min_value(state: Othello, depth: int) -> tuple:
-    if state.is_terminal() or depth == 0:
+def search_value(
+    state: Othello,
+    depth: int,
+    evaluate: Callable[[Othello], float],
+    alpha: float = -inf,
+    beta: float = inf,
+    *,
+    prune: bool = True,
+) -> tuple[float, tuple | None]:
+    """Evaluate a position from Black's perspective and return its best move."""
+    if state.is_terminal():
         return state.utility(), None
-    
-    best_value = float('inf')
-    best_move = float('inf')
+    if depth <= 0:
+        return evaluate(state), None
 
-    for action in state.actions(): 
-        value, move = max_value(state.successor(action), depth - 1)
-        if value < best_value:
-            best_value = value
-            best_move = action
+    actions = state.actions()
+    if not actions:
+        value, _ = search_value(
+            state.successor(None), depth - 1, evaluate, alpha, beta, prune=prune
+        )
+        return value, None
+
+    maximizing = state.current_player == 1
+    best_value = -inf if maximizing else inf
+    best_move = None
+    for action in actions:
+        value, _ = search_value(
+            state.successor(action), depth - 1, evaluate, alpha, beta, prune=prune
+        )
+        if (maximizing and value > best_value) or (not maximizing and value < best_value):
+            best_value, best_move = value, action
+
+        if prune:
+            if maximizing:
+                alpha = max(alpha, best_value)
+            else:
+                beta = min(beta, best_value)
+            if alpha >= beta:
+                break
+
     return best_value, best_move
+
+
+def minimax_search(state: Othello, depth: int) -> tuple | None:
+    return search_value(state, depth, Othello.utility, prune=False)[1]
+
+
+def max_value(state: Othello, depth: int) -> tuple[float, tuple | None]:
+    return search_value(state, depth, Othello.utility, prune=False)
+
+
+min_value = max_value

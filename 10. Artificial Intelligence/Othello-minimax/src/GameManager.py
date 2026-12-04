@@ -26,9 +26,10 @@ class GameManager():
             #move = minimax_search(othello, 4)
             move = minimax_search_alpha_beta(othello, 4)
             #move = heuristic_minimax_search(othello, 4)
+            player = othello.current_player
             othello.make_move(move)
 
-            self.get_game_information(othello, move)
+            self.get_game_information(othello, move, player)
             
         self.get_winner(othello)
         t1 = time()
@@ -42,12 +43,12 @@ class GameManager():
         else:
             print("White wins!") 
             
-    def get_game_information(self, othello, move):
-        player = "●" if othello.current_player == 2 else "○"
-        if type(move) == tuple:
-            print(f"Player {player} placed a tile at {move[0]} and {move[1]} tile(s) is(are) filliped.")
+    def get_game_information(self, othello, move, player):
+        symbol = "●" if player == 1 else "○"
+        if move is not None:
+            print(f"Player {symbol} placed a tile at {move[0]} and flipped {move[1]} tile(s).")
             print("Number of Whites:", othello.num_white)
             print("Number of Blacks:", othello.num_black)
             print(othello)
         else:
-            print(f"{player} can not move so turn is missed.")
+            print(f"{symbol} has no legal move and passes.")
